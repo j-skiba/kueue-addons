@@ -1,5 +1,4 @@
 //go:build e2e
-// +build e2e
 
 /*
 Copyright 2026 Google LLC
@@ -32,10 +31,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -52,6 +54,8 @@ var (
 	shouldCleanupCertManager = false
 	// k8sClient is a direct controller-runtime client connected to the e2e cluster.
 	k8sClient client.Client
+	// k8sClientset provides typed subresource APIs (Pod logs, TokenRequest, discovery) for e2e tests.
+	k8sClientset kubernetes.Interface
 )
 
 // TestE2E runs the e2e test suite to validate the solution in an isolated environment.
@@ -68,8 +72,8 @@ func TestE2E(t *testing.T) {
 
 var _ = BeforeSuite(func(ctx SpecContext) {
 	configureKubectlKubeRC()
-	verifyClusterPrerequisites()
 	initK8sClient()
+	verifyClusterPrerequisites(ctx)
 	waitForKueueAvailability(ctx)
 
 	By("building the manager image")
@@ -114,7 +118,7 @@ func setupCertManager() {
 	}
 
 	By("checking if CertManager is already installed")
-	if utils.IsCertManagerCRDsInstalled() {
+	if isCertManagerCRDsInstalled() {
 		_, _ = fmt.Fprintf(GinkgoWriter, "CertManager is already installed. Skipping installation.\n")
 		return
 	}
@@ -138,20 +142,37 @@ func teardownCertManager() {
 	Expect(utils.UninstallCertManager()).To(Succeed(), "Failed to uninstall CertManager")
 }
 
+// isCertManagerCRDsInstalled checks whether the cert-manager API group is registered in discovery.
+func isCertManagerCRDsInstalled() bool {
+	groups, err := k8sClientset.Discovery().ServerGroups()
+	if err != nil {
+		return false
+	}
+	for i := range groups.Groups {
+		if groups.Groups[i].Name == "cert-manager.io" {
+			return true
+		}
+	}
+	return false
+}
+
 // verifyClusterPrerequisites checks that Kueue and the ComputeDomain CRD are installed
 // in the target cluster (installed by `make setup-test-e2e`).
-func verifyClusterPrerequisites() {
+func verifyClusterPrerequisites(ctx context.Context) {
 	By("checking that Kueue is installed")
-	kueueInstalled, err := utils.IsKueueInstalled()
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to check for Kueue")
-	ExpectWithOffset(1, kueueInstalled).To(BeTrue(),
+	err := k8sClient.Get(ctx, types.NamespacedName{
+		Namespace: "kueue-system",
+		Name:      "kueue-controller-manager",
+	}, &appsv1.Deployment{})
+	ExpectWithOffset(1, apierrors.IsNotFound(err)).To(BeFalse(),
 		"Kueue is not installed in the cluster; run 'make install-kueue' or 'make setup-test-e2e'")
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to check for Kueue")
 
 	By("checking that the ComputeDomain CRD is installed")
-	cdCRDInstalled, err := utils.IsComputeDomainCRDInstalled()
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to check for ComputeDomain CRD")
-	ExpectWithOffset(1, cdCRDInstalled).To(BeTrue(),
+	err = k8sClient.List(ctx, &nvv1beta1.ComputeDomainList{}, client.Limit(1))
+	ExpectWithOffset(1, apimeta.IsNoMatchError(err)).To(BeFalse(),
 		"ComputeDomain CRD is not installed in the cluster; run 'make install-compute-domain-crd' or 'make setup-test-e2e'")
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to check for ComputeDomain CRD")
 }
 
 func initK8sClient() {
@@ -166,6 +187,9 @@ func initK8sClient() {
 
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme})
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to create Kubernetes client")
+
+	k8sClientset, err = kubernetes.NewForConfig(cfg)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to create Kubernetes clientset")
 }
 
 // waitForKueueAvailability waits until the Kueue controller manager pods, webhook

@@ -25,7 +25,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2" // nolint:revive,staticcheck
@@ -38,12 +37,9 @@ const (
 	certmanagerVersion = "v1.21.1"
 	certmanagerURLTmpl = "https://github.com/cert-manager/cert-manager/releases/download/%s/cert-manager.yaml"
 
-	kueueNamespace         = "kueue-system"
-	kueueManagerDeployment = "kueue-controller-manager"
-	computeDomainCRDName   = "computedomains.resource.nvidia.com"
-	kueueModulePath        = "sigs.k8s.io/kueue"
-	nvidiaDRAModulePath    = "sigs.k8s.io/dra-driver-nvidia-gpu"
-	controllerModulePath   = "github.com/gke-labs/kueue-addons/kueue-compute-domain-controller"
+	kueueModulePath      = "sigs.k8s.io/kueue"
+	nvidiaDRAModulePath  = "sigs.k8s.io/dra-driver-nvidia-gpu"
+	controllerModulePath = "github.com/gke-labs/kueue-addons/kueue-compute-domain-controller"
 
 	kustomizeEnvVar = "KUSTOMIZE"
 
@@ -71,8 +67,7 @@ func Run(cmd *exec.Cmd) (string, error) {
 	return string(output), nil
 }
 
-// KubectlDelete deletes Kubernetes resources with --ignore-not-found=true and returns any other error.
-func KubectlDelete(args ...string) error {
+func kubectlDelete(args ...string) error {
 	cmd := exec.Command("kubectl", append([]string{"delete", "--ignore-not-found=true"}, args...)...)
 	_, err := Run(cmd)
 	return err
@@ -116,13 +111,13 @@ func UninstallCertManager() error {
 	errs := make([]error, 0, len(kubeSystemLeases)+1)
 
 	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
-	if err := KubectlDelete("-f", url); err != nil {
+	if err := kubectlDelete("-f", url); err != nil {
 		errs = append(errs, err)
 	}
 
 	// Delete leftover leases in kube-system (not cleaned by default)
 	for _, lease := range kubeSystemLeases {
-		err := KubectlDelete(
+		err := kubectlDelete(
 			"lease", lease, "-n", "kube-system", "--force", "--grace-period=0",
 		)
 		if err != nil {
@@ -151,50 +146,6 @@ func InstallCertManager() error {
 	return err
 }
 
-// IsCertManagerCRDsInstalled checks if any Cert Manager CRDs are installed
-// by verifying the existence of key CRDs related to Cert Manager.
-func IsCertManagerCRDsInstalled() bool {
-	// List of common Cert Manager CRDs
-	certManagerCRDs := []string{
-		"certificates.cert-manager.io",
-		"issuers.cert-manager.io",
-		"clusterissuers.cert-manager.io",
-		"certificaterequests.cert-manager.io",
-		"orders.acme.cert-manager.io",
-		"challenges.acme.cert-manager.io",
-	}
-
-	// Execute the kubectl command to get all CRDs
-	cmd := exec.Command("kubectl", "get", "crds")
-	output, err := Run(cmd)
-	if err != nil {
-		return false
-	}
-
-	// Check if any of the Cert Manager CRDs are present
-	crdList := GetNonEmptyLines(output)
-	for _, crd := range certManagerCRDs {
-		for _, line := range crdList {
-			if strings.Contains(line, crd) {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-// IsKueueInstalled reports whether the Kueue controller manager is installed in the cluster.
-func IsKueueInstalled() (bool, error) {
-	cmd := exec.Command("kubectl", "get", "deployment", kueueManagerDeployment,
-		"-n", kueueNamespace, "--ignore-not-found=true", "-o", "name")
-	output, err := Run(cmd)
-	if err != nil {
-		return false, err
-	}
-	return strings.TrimSpace(output) != "", nil
-}
-
 // KueueCRDDir returns the path to the CRD bases directory inside the go.mod-pinned sigs.k8s.io/kueue module.
 func KueueCRDDir() (string, error) {
 	dir, err := goModuleDir(kueueModulePath)
@@ -202,17 +153,6 @@ func KueueCRDDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, "config", "components", "crd", "bases"), nil
-}
-
-// IsComputeDomainCRDInstalled reports whether the NVIDIA ComputeDomain CRD is installed in the cluster.
-func IsComputeDomainCRDInstalled() (bool, error) {
-	cmd := exec.Command("kubectl", "get", "crds", "-o", "name")
-	output, err := Run(cmd)
-	if err != nil {
-		return false, err
-	}
-	want := "customresourcedefinition.apiextensions.k8s.io/" + computeDomainCRDName
-	return slices.Contains(GetNonEmptyLines(output), want), nil
 }
 
 // ComputeDomainCRDDir returns the path to the CRDs directory inside the go.mod-pinned dra-driver-nvidia-gpu module.
@@ -282,20 +222,6 @@ func LoadImageToKindClusterWithName(name string) error {
 	cmd := exec.Command(kindBinary, kindOptions...)
 	_, err := Run(cmd)
 	return err
-}
-
-// GetNonEmptyLines converts given command output string into individual objects
-// according to line breakers, and ignores the empty elements in it.
-func GetNonEmptyLines(output string) []string {
-	var res []string
-	elements := strings.SplitSeq(output, "\n")
-	for element := range elements {
-		if element != "" {
-			res = append(res, element)
-		}
-	}
-
-	return res
 }
 
 // GetProjectDir will return the directory where the project is
